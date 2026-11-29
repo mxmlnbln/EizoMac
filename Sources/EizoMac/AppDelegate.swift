@@ -23,11 +23,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let loginItem = NSMenuItem(title: "Beim Anmelden starten", action: #selector(toggleLogin), keyEquivalent: "")
     private var accessTimer: Timer?
 
+    // Night Shift (replaces Shifty)
+    private let nightShift = NightShiftController()
+    private let nsItem = NSMenuItem(title: "Night Shift", action: #selector(toggleNightShift), keyEquivalent: "")
+    private let nsSlider = NSSlider(value: 50, minValue: 0, maxValue: 100, target: nil, action: nil)
+    private var nsSliderItem = NSMenuItem()
+    private let nsScheduleItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let nsPauseItem = NSMenuItem(title: "", action: #selector(pauseNightShift), keyEquivalent: "")
+    private let nsAppItem = NSMenuItem(title: "", action: #selector(toggleAppExclusion), keyEquivalent: "")
+    private let nsDarkItem = NSMenuItem(title: "Dunkelmodus folgt Night Shift", action: #selector(toggleDarkSync), keyEquivalent: "")
+    private let nsClickItem = NSMenuItem(title: "Klick aufs Symbol schaltet Night Shift (Menü: Rechtsklick)",
+                                         action: #selector(toggleClickMode), keyEquivalent: "")
+    private var menuFrontApp: NSRunningApplication?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "sun.max", accessibilityDescription: "Monitorhelligkeit")
         buildMenu()
-        statusItem.menu = menu
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(statusItemClicked)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        applyClickMode()
+
+        nightShift?.onChange = { [weak self] in self?.refresh() }
+        nightShift?.start()
 
         controller.onChange = { [weak self] in self?.refresh() }
         controller.start()
@@ -83,6 +101,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(rangeItem)
         menu.addItem(.separator())
 
+        if nightShift != nil {
+            nsItem.target = self
+            menu.addItem(nsItem)
+            nsSliderItem = sliderMenuItem(nsSlider, symbol: "thermometer.medium", action: #selector(nsSliderChanged))
+            menu.addItem(nsSliderItem)
+            nsScheduleItem.isEnabled = false
+            menu.addItem(nsScheduleItem)
+            nsPauseItem.target = self
+            menu.addItem(nsPauseItem)
+            nsAppItem.target = self
+            menu.addItem(nsAppItem)
+            let options = NSMenu()
+            nsDarkItem.target = self
+            nsClickItem.target = self
+            options.addItem(nsDarkItem)
+            options.addItem(nsClickItem)
+            let excluded = NSMenuItem(title: "Ausgenommene Apps", action: nil, keyEquivalent: "")
+            excluded.submenu = NSMenu()
+            options.addItem(.separator())
+            options.addItem(excluded)
+            let optionsItem = NSMenuItem(title: "Night-Shift-Optionen", action: nil, keyEquivalent: "")
+            optionsItem.submenu = options
+            menu.addItem(optionsItem)
+            menu.addItem(.separator())
+        }
+
         displaysItem.isEnabled = false
         menu.addItem(displaysItem)
         hintItem.isEnabled = false
@@ -102,9 +146,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.releaseMonitors()
     }
 
-    func menuWillOpen(_ menu: NSMenu) { refresh() }
+    func menuWillOpen(_ menu: NSMenu) {
+        // Status bar menus don't activate us, so this is the app the user is working in.
+        menuFrontApp = NSWorkspace.shared.frontmostApplication
+        refresh()
+    }
+
+    private func sliderMenuItem(_ slider: NSSlider, symbol: String, action: Selector) -> NSMenuItem {
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 30))
+        let icon = NSImageView(frame: NSRect(x: 16, y: 6, width: 18, height: 18))
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        slider.frame = NSRect(x: 40, y: 4, width: 206, height: 22)
+        slider.target = self
+        slider.action = action
+        slider.isContinuous = true
+        view.addSubview(icon)
+        view.addSubview(slider)
+        let item = NSMenuItem()
+        item.view = view
+        return item
+    }
+
+    private func refreshNightShift() {
+        guard let nsc = nightShift else { return }
+        let active = nsc.nightShift.isActive
+        statusItem.button?.image = NSImage(systemSymbolName: active ? "moon.stars" : "sun.max",
+                                           accessibilityDescription: "Helligkeit & Night Shift")
+        nsItem.state = active ? .on : .off
+        nsSlider.doubleValue = Double(nsc.nightShift.strength) * 100
+        nsScheduleItem.title = "    " + nsc.nightShift.scheduleDescription
+        if let until = nsc.pausedUntil {
+            nsPauseItem.title = "Pausiert bis \(until.formatted(date: .omitted, time: .shortened)) – fortsetzen"
+            nsPauseItem.isEnabled = true
+        } else {
+            nsPauseItem.title = "Für eine Stunde ausschalten"
+            nsPauseItem.isEnabled = active
+        }
+        if let app = menuFrontApp ?? NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
+           id != Bundle.main.bundleIdentifier {
+            nsAppItem.title = "Für „\(app.localizedName ?? id)“ deaktivieren"
+            nsAppItem.representedObject = id
+            nsAppItem.state = nsc.excludedApps.contains(id) ? .on : .off
+            nsAppItem.isHidden = false
+        } else {
+            nsAppItem.isHidden = true
+        }
+        nsDarkItem.state = nsc.darkModeSync ? .on : .off
+        nsClickItem.state = nsc.clickToggles ? .on : .off
+        if let list = nsClickItem.menu?.items.last?.submenu {
+            list.removeAllItems()
+            let ids = nsc.excludedApps.sorted()
+            if ids.isEmpty { list.addItem(NSMenuItem(title: "Keine", action: nil, keyEquivalent: "")) }
+            for id in ids {
+                let name = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+                    .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? id
+                let item = NSMenuItem(title: name, action: #selector(removeExclusion(_:)), keyEquivalent: "")
+                item.representedObject = id
+                item.target = self
+                item.toolTip = "Klicken zum Entfernen"
+                list.addItem(item)
+            }
+        }
+    }
 
     private func refresh() {
+        refreshNightShift()
         slider.integerValue = controller.brightness
         valueLabel.stringValue = "\(controller.brightness) %"
         autoItem.state = controller.autoMode ? .on : .off
@@ -133,6 +239,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let range = menu.items.first(where: { $0.title == "Automatik-Bereich" })?.submenu,
               let minM = range.items.first?.submenu, let maxM = range.items.last?.submenu else { return nil }
         return (minM.items, maxM.items)
+    }
+
+    // MARK: Night Shift actions
+
+    @objc private func statusItemClicked() {
+        let event = NSApp.currentEvent
+        let wantsMenu = event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
+        if nightShift?.clickToggles == true && !wantsMenu {
+            nightShift?.toggle()
+        } else {
+            showMenu()
+        }
+    }
+
+    private func showMenu() {
+        statusItem.menu = menu
+        statusItem.button?.performClick(nil)
+        applyClickMode()
+    }
+
+    /// With click-to-toggle the menu must not be attached permanently, otherwise every click opens it.
+    private func applyClickMode() {
+        statusItem.menu = nightShift?.clickToggles == true ? nil : menu
+    }
+
+    @objc private func toggleNightShift() { nightShift?.toggle() }
+    @objc private func nsSliderChanged() { nightShift?.nightShift.strength = Float(nsSlider.doubleValue / 100) }
+    @objc private func pauseNightShift() {
+        guard let nsc = nightShift else { return }
+        if nsc.pausedUntil != nil { nsc.cancelPause(); nsc.nightShift.setActive(true) } else { nsc.pause(for: 3600) }
+        refresh()
+    }
+    @objc private func toggleAppExclusion() {
+        guard let id = nsAppItem.representedObject as? String else { return }
+        nightShift?.toggleExclusion(for: id)
+        refresh()
+    }
+    @objc private func removeExclusion(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        nightShift?.toggleExclusion(for: id)
+        refresh()
+    }
+    @objc private func toggleDarkSync() { nightShift?.darkModeSync.toggle(); refresh() }
+    @objc private func toggleClickMode() {
+        nightShift?.clickToggles.toggle()
+        applyClickMode()
+        refresh()
     }
 
     // MARK: Actions
