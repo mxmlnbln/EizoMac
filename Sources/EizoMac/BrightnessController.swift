@@ -3,14 +3,21 @@ import CoreLocation
 
 /// Holds the shared brightness for all monitors and drives manual + automatic mode.
 final class BrightnessController: NSObject, CLLocationManagerDelegate {
-    enum AutoSource: Equatable { case sensor(lux: Double), sun(elevation: Double), none }
+    enum AutoSource: Equatable { case macSensor(lux: Double), monitorSensor(lux: Double), sun(elevation: Double), none }
 
     private let defaults = UserDefaults.standard
-    private(set) var displays: [DDCDisplay] = []
+    private let eizoWatcher = EizoUSBWatcher()
+    private var ddcDisplays: [DDCDisplay] = []
+    /// All monitors that are kept in sync: EIZOs over USB plus other monitors that answer DDC/CI.
+    var displays: [BrightnessTarget] { eizoWatcher.displays + ddcDisplays }
+    var eizoCount: Int { eizoWatcher.displays.count }
     private let sensor = AmbientLightSensor()
     private let locationManager = CLLocationManager()
     private var autoTimer: Timer?
     private var smoothedLux: Double?
+    /// Last automatic value (without user offset); used when the user adjusts brightness in auto mode.
+    private var lastAutoBase: Int?
+    private var locationRequested = false
 
     /// Called on the main thread whenever brightness/state changes (for menu + HUD).
     var onChange: (() -> Void)?
@@ -54,14 +61,29 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
     }
 
     func start() {
+        eizoWatcher.onChange = { [weak self] in
+            guard let self else { return }
+            self.apply(self.brightness)
+            self.onChange?()
+        }
+        eizoWatcher.start()
         rediscover()
-        if !hasSensor { locationManager.requestWhenInUseAuthorization(); locationManager.requestLocation() }
         restartAutoTimer()
         if autoMode { tickAuto(immediate: true) } else { apply(brightness) }
     }
 
+    /// Re-scans DDC/CI monitors (EIZOs over USB are tracked automatically via hot-plug).
+    /// Only monitors that actually answer DDC are used, so EIZOs without DDC/CI are not double-counted.
     func rediscover() {
-        displays = DDC.externalDisplays()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let responsive = DDC.externalDisplays().filter { $0.read(vcp: DDCDisplay.vcpBrightness) != nil }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.ddcDisplays = responsive
+                self.apply(self.brightness)
+                self.onChange?()
+            }
+        }
         apply(brightness)
         onChange?()
     }
@@ -84,7 +106,7 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
     /// Set an absolute value (slider/keys). In auto mode this becomes the user's offset.
     func set(_ value: Int) {
         let v = max(0, min(100, value))
-        if autoMode, let base = autoBaseValue() { autoOffset = v - base }
+        if autoMode, let base = lastAutoBase ?? autoBaseValue() { autoOffset = v - base }
         apply(v)
         onChange?()
     }
@@ -101,18 +123,40 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
     /// Automatic brightness without user offset (0…100), or nil if no source is available.
     private func autoBaseValue() -> Int? {
         let factor: Double
-        if let lux = sensor.lux() {
+        let macLux = sensor.lux()
+        let monitorLux = macLux == nil ? self.monitorLux() : nil
+        if let lux = macLux ?? monitorLux {
             smoothedLux = smoothedLux.map { $0 * 0.7 + lux * 0.3 } ?? lux
             let l = smoothedLux!
-            // Logarithmic perception: ~0 lux → min, ~1000 lux (bright room/daylight) → max.
-            factor = max(0, min(1, log10(l + 1) / 3))
-            lastSource = .sensor(lux: l)
+            // Logarithmic perception: ~0 lux → min, ≥ 600 lux (bright room, EIZO's own "bright point") → max.
+            factor = max(0, min(1, log10(l + 1) / log10(601)))
+            lastSource = macLux != nil ? .macSensor(lux: l) : .monitorSensor(lux: l)
         } else {
+            if !hasStoredLocation && !locationRequested {
+                locationRequested = true  // only ask for location if we really need the sun fallback
+                locationManager.requestWhenInUseAuthorization()
+                locationManager.requestLocation()
+            }
             factor = SunSchedule.daylightFactor(latitude: latitude, longitude: longitude)
             lastSource = .sun(elevation: SunSchedule.elevation(latitude: latitude, longitude: longitude))
         }
         let lo = Double(min(minBrightness, maxBrightness)), hi = Double(max(minBrightness, maxBrightness))
-        return Int((lo + factor * (hi - lo)).rounded())
+        let base = Int((lo + factor * (hi - lo)).rounded())
+        lastAutoBase = base
+        return base
+    }
+
+    /// Average of the EIZO monitors' own ambient light sensors.
+    private func monitorLux() -> Double? {
+        let values = eizoWatcher.displays.compactMap { $0.readAmbientLight() }
+        return values.isEmpty ? nil : values.reduce(0, +) / Double(values.count)
+    }
+
+    var hasMonitorSensor: Bool { eizoCount > 0 }
+
+    /// Give the monitors back their own settings (Auto EcoView) – call on quit.
+    func releaseMonitors() {
+        eizoWatcher.displays.forEach { $0.releaseControl() }
     }
 
     private func tickAuto(immediate: Bool) {

@@ -129,3 +129,5 @@ enum DDC {
         return result
     }
 }
+
+extension DDCDisplay: BrightnessTarget {}

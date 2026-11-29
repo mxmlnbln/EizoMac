@@ -3,8 +3,17 @@ import AppKit
 // `EizoMac --probe` prints diagnostics; `EizoMac --set 40` sets all monitors once.
 let args = CommandLine.arguments
 if args.contains("--probe") || args.contains("--set") {
+    let eizos = EizoUSBWatcher.currentDisplays()
+    print("EIZO-Monitore über USB: \(eizos.count)")
+    for e in eizos {
+        if let i = args.firstIndex(of: "--set"), i + 1 < args.count, let v = Int(args[i + 1]) {
+            e.setBrightness(v); usleep(300_000)
+        }
+        print("  \(e.name): " + (e.readBrightness().map { "Helligkeit \($0) %" } ?? "keine Antwort")
+              + (e.readAmbientLight().map { String(format: ", Umgebungslicht %.0f lx", $0) } ?? ""))
+    }
     let displays = DDC.externalDisplays()
-    print("Externe Monitore (DDC): \(displays.count)")
+    print("Externe Monitore (DDC/CI): \(displays.count)")
     if let i = args.firstIndex(of: "--set"), i + 1 < args.count, let v = Int(args[i + 1]) {
         for d in displays { print("\(d.name): setze \(v) % → \(d.write(vcp: DDCDisplay.vcpBrightness, value: UInt16(v)) ? "ok" : "FEHLER")") }
     } else {

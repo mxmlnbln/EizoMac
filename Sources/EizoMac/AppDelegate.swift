@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let sourceItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let offsetItem = NSMenuItem(title: "Manuelle Korrektur zurücksetzen", action: #selector(resetOffset), keyEquivalent: "")
     private let displaysItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let hintItem = NSMenuItem(title: "    Weiterer EIZO? USB-Kabel (USB-B) zum Mac anschließen", action: nil, keyEquivalent: "")
     private let accessItem = NSMenuItem(title: "⚠︎ Bedienungshilfen-Zugriff erteilen…", action: #selector(grantAccess), keyEquivalent: "")
     private let loginItem = NSMenuItem(title: "Beim Anmelden starten", action: #selector(toggleLogin), keyEquivalent: "")
     private var accessTimer: Timer?
@@ -84,6 +85,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         displaysItem.isEnabled = false
         menu.addItem(displaysItem)
+        hintItem.isEnabled = false
+        menu.addItem(hintItem)
         let rescan = NSMenuItem(title: "Monitore neu suchen", action: #selector(rescan), keyEquivalent: "r")
         rescan.target = self
         menu.addItem(rescan)
@@ -95,6 +98,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(NSMenuItem(title: "Beenden", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        controller.releaseMonitors()
+    }
+
     func menuWillOpen(_ menu: NSMenu) { refresh() }
 
     private func refresh() {
@@ -102,15 +109,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         valueLabel.stringValue = "\(controller.brightness) %"
         autoItem.state = controller.autoMode ? .on : .off
         switch controller.lastSource {
-        case .sensor(let lux): sourceItem.title = String(format: "    Lichtsensor: %.0f lx", lux)
-        case .sun(let e): sourceItem.title = String(format: "    Kein Lichtsensor – Sonnenstand: %.0f°%@", e,
+        case .macSensor(let lux): sourceItem.title = String(format: "    Lichtsensor (Mac): %.0f lx", lux)
+        case .monitorSensor(let lux): sourceItem.title = String(format: "    Lichtsensor (Monitor): %.0f lx", lux)
+        case .sun(let e): sourceItem.title = String(format: "    Kein Sensor – Sonnenstand: %.0f°%@", e,
                                                     controller.hasStoredLocation ? "" : " (Standort geschätzt)")
         case .none: sourceItem.title = "    –"
         }
         sourceItem.isHidden = !controller.autoMode
         offsetItem.isHidden = !controller.autoMode
         let n = controller.displays.count
-        displaysItem.title = n == 0 ? "Keine externen Monitore gefunden" : "\(n) Monitor\(n == 1 ? "" : "e") synchronisiert"
+        displaysItem.title = n == 0 ? "Keine steuerbaren Monitore gefunden" : "\(n) Monitor\(n == 1 ? "" : "e") synchronisiert"
+        displaysItem.toolTip = controller.displays.map(\.name).joined(separator: "\n")
+        hintItem.isHidden = !(controller.eizoCount > 0 && NSScreen.screens.count > n) // a screen without control
         accessItem.isHidden = MediaKeyTap.isTrusted && keyTap.isRunning
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         if let menu = rangeMenuItems() {
