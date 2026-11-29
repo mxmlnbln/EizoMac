@@ -26,6 +26,8 @@ final class SettingsSync {
         Setting(key: "powerSave", title: "Energiesparmodus", usages: [.init(rawValue: 0xFF01_0054)]),
         Setting(key: "expansion", title: "Bildgröße", usages: [.init(rawValue: 0xFF00_00A5)]),
     ]
+    /// Default: everything except per-panel calibration (gain) and the input-dependent picture size.
+    static let defaultKeys = all.map(\.key).filter { $0 != "gain" && $0 != "expansion" }
     private static let profileUsage = EizoUSBDisplay.Usage(rawValue: 0xFF00_0015)
 
     private let defaults = UserDefaults.standard
@@ -43,7 +45,7 @@ final class SettingsSync {
     }
 
     var enabledKeys: Set<String> {
-        get { Set(defaults.stringArray(forKey: "syncSettings") ?? []) }
+        get { Set(defaults.stringArray(forKey: "syncSettings") ?? Self.defaultKeys) }
         set {
             defaults.set(Array(newValue).sorted(), forKey: "syncSettings")
             resetState()   // newly ticked settings are first copied from the reference monitor
