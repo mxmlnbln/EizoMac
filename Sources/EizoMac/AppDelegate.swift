@@ -170,8 +170,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refreshNightShift() {
         guard let nsc = nightShift else { return }
         let active = nsc.nightShift.isActive
-        statusItem.button?.image = NSImage(systemSymbolName: active ? "moon.stars" : "sun.max",
-                                           accessibilityDescription: "Helligkeit & Night Shift")
+        let config = NSImage.SymbolConfiguration(pointSize: 15.5, weight: .semibold)
+        let image = NSImage(systemSymbolName: active ? "moon.stars" : "sun.max",
+                            accessibilityDescription: "Helligkeit & Night Shift")?.withSymbolConfiguration(config)
+        image?.isTemplate = true
+        statusItem.button?.image = image
         nsItem.state = active ? .on : .off
         nsSlider.doubleValue = Double(nsc.nightShift.strength) * 100
         nsScheduleItem.title = "    " + nsc.nightShift.scheduleDescription

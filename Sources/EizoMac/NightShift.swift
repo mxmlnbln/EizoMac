@@ -3,8 +3,8 @@ import AppKit
 /// Night Shift control via the private CoreBrightness framework (CBBlueLightClient), like Shifty.
 final class NightShift {
     struct Status {
-        var active: Bool          // currently tinting (manually or by schedule)
-        var enabled: Bool
+        var available: Bool       // Night Shift supported/usable (first BOOL, always 1 in practice)
+        var enabled: Bool         // currently tinting – this is the on/off state the user sees
         var mode: Int32           // 0 = off/manual, 1 = sunset → sunrise, 2 = custom
         var from: (hour: Int32, minute: Int32)
         var to: (hour: Int32, minute: Int32)
@@ -36,11 +36,11 @@ final class NightShift {
         let (f, sel) = fn("getBlueLightStatus:", GetStatusFn.self)
         guard buf.withUnsafeMutableBytes({ f(client, sel, $0.baseAddress!) }) else { return nil }
         func int(_ o: Int) -> Int32 { buf.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: o, as: Int32.self) } }
-        return Status(active: buf[0] != 0, enabled: buf[1] != 0, mode: int(4),
+        return Status(available: buf[0] != 0, enabled: buf[1] != 0, mode: int(4),
                       from: (int(8), int(12)), to: (int(16), int(20)))
     }
 
-    var isActive: Bool { status()?.active ?? false }
+    var isActive: Bool { status()?.enabled ?? false }
 
     func setActive(_ on: Bool) {
         let (f, sel) = fn("setEnabled:", SetBoolFn.self)
