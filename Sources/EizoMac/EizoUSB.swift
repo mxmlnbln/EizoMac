@@ -49,10 +49,11 @@ final class EizoUSBDisplay: BrightnessTarget {
     private static let maxRawBrightness = 200
 
     /// Usages as named in libeizo (page in the high 16 bits).
-    enum Usage: UInt32 {
-        case brightness = 0x0082_0010     // VESA monitor page, 0…200
-        case autoEcoView = 0xFF00_00B9    // monitor's own automatic brightness, 0/1
-        case ecoViewSensor = 0xFF01_000C  // monitor's ambient light sensor (lux)
+    struct Usage: Hashable {
+        let rawValue: UInt32
+        static let brightness = Usage(rawValue: 0x0082_0010)     // VESA monitor page, 0…200
+        static let autoEcoView = Usage(rawValue: 0xFF00_00B9)    // monitor's own automatic brightness, 0/1
+        static let ecoViewSensor = Usage(rawValue: 0xFF01_000C)  // monitor's ambient light sensor (lux)
     }
 
     private enum Report: Int {
@@ -102,6 +103,11 @@ final class EizoUSBDisplay: BrightnessTarget {
             if set(.autoEcoView, 0) { NSLog("EizoMac: Auto EcoView an \(name) ausgeschaltet") }
         }
     }
+
+    /// Generic access to any 16-bit setting (used for syncing picture settings between monitors).
+    func readValue(_ usage: Usage) -> Int? { io.sync { get(usage) } }
+    @discardableResult
+    func writeValue(_ usage: Usage, _ value: Int) -> Bool { io.sync { set(usage, value) } }
 
     func releaseControl() {
         let key = "autoEcoViewOriginal.\(serial)"

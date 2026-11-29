@@ -11,6 +11,7 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
     /// All monitors that are kept in sync: EIZOs over USB plus other monitors that answer DDC/CI.
     var displays: [BrightnessTarget] { eizoWatcher.displays + ddcDisplays }
     var eizoCount: Int { eizoWatcher.displays.count }
+    var eizoDisplays: [EizoUSBDisplay] { eizoWatcher.displays }
     private let sensor = AmbientLightSensor()
     private let locationManager = CLLocationManager()
     private var autoTimer: Timer?

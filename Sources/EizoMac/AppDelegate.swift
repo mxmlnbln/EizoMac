@@ -36,6 +36,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                          action: #selector(toggleClickMode), keyEquivalent: "")
     private var menuFrontApp: NSRunningApplication?
 
+    // Picture settings sync between the EIZOs
+    private lazy var settingsSync = SettingsSync { [weak self] in self?.controller.eizoDisplays ?? [] }
+    private let syncMenu = NSMenu()
+    private let syncItem = NSMenuItem(title: "Monitor-Einstellungen abgleichen", action: nil, keyEquivalent: "")
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         buildMenu()
@@ -49,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         controller.onChange = { [weak self] in self?.refresh() }
         controller.start()
+        settingsSync.start()
         setupKeyTap()
         observeSystem()
         refresh()
@@ -129,6 +135,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         displaysItem.isEnabled = false
         menu.addItem(displaysItem)
+        syncItem.submenu = syncMenu
+        menu.addItem(syncItem)
         hintItem.isEnabled = false
         menu.addItem(hintItem)
         let rescan = NSMenuItem(title: "Monitore neu suchen", action: #selector(rescan), keyEquivalent: "r")
@@ -150,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Status bar menus don't activate us, so this is the app the user is working in.
         menuFrontApp = NSWorkspace.shared.frontmostApplication
         refresh()
+        rebuildSyncMenu()
     }
 
     private func sliderMenuItem(_ slider: NSSlider, symbol: String, action: Selector) -> NSMenuItem {
@@ -165,6 +174,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let item = NSMenuItem()
         item.view = view
         return item
+    }
+
+    private func rebuildSyncMenu() {
+        syncMenu.removeAllItems()
+        let monitors = controller.eizoDisplays
+        guard monitors.count >= 2 else {
+            syncMenu.addItem(NSMenuItem(title: "Erst ab zwei per USB verbundenen EIZOs", action: nil, keyEquivalent: ""))
+            return
+        }
+        let enabled = settingsSync.enabledKeys
+        for (title, sel) in [("Alle", #selector(syncAll)), ("Keine", #selector(syncNone))] {
+            let item = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+            item.target = self
+            syncMenu.addItem(item)
+        }
+        syncMenu.addItem(.separator())
+        for setting in SettingsSync.all {
+            let item = NSMenuItem(title: setting.title, action: #selector(toggleSyncSetting(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = setting.key
+            item.state = enabled.contains(setting.key) ? .on : .off
+            syncMenu.addItem(item)
+        }
+        syncMenu.addItem(.separator())
+        let header = NSMenuItem(title: "Vorlage bei Unterschieden:", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        syncMenu.addItem(header)
+        let main = SettingsSync.mainDisplaySerial
+        for m in monitors.sorted(by: { ($0.serial == main ? 0 : 1, $0.serial) < ($1.serial == main ? 0 : 1, $1.serial) }) {
+            let title = "\(m.name)" + (m.serial == main ? " – Hauptbildschirm" : "")
+            let item = NSMenuItem(title: title, action: #selector(setSyncReference(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = m.serial
+            item.state = settingsSync.referenceSerial == m.serial ? .on : .off
+            item.indentationLevel = 1
+            syncMenu.addItem(item)
+        }
+        let hint = NSMenuItem(title: "Änderungen am Monitor-Menü werden auf den anderen übertragen", action: nil, keyEquivalent: "")
+        hint.isEnabled = false
+        syncMenu.addItem(hint)
+    }
+
+    @objc private func syncAll() { settingsSync.enabledKeys = Set(SettingsSync.all.map(\.key)); rebuildSyncMenu() }
+    @objc private func syncNone() { settingsSync.enabledKeys = []; rebuildSyncMenu() }
+    @objc private func toggleSyncSetting(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        var keys = settingsSync.enabledKeys
+        if keys.contains(key) { keys.remove(key) } else { keys.insert(key) }
+        settingsSync.enabledKeys = keys
+        rebuildSyncMenu()
+    }
+    @objc private func setSyncReference(_ sender: NSMenuItem) {
+        settingsSync.referenceSerial = sender.representedObject as? String
+        rebuildSyncMenu()
     }
 
     private func refreshNightShift() {
