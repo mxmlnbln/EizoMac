@@ -125,6 +125,9 @@ final class NightShiftController {
     private var pausedForApp = false
     private var lastActive: Bool
 
+    /// "Night" for brightness purposes: Night Shift is on, or only temporarily paused by us.
+    var isNightPeriod: Bool { nightShift.isActive || pausedForApp || pausedUntil != nil }
+
     var excludedApps: Set<String> {
         get { Set(defaults.stringArray(forKey: "nightShiftExcludedApps") ?? []) }
         set { defaults.set(Array(newValue).sorted(), forKey: "nightShiftExcludedApps") }

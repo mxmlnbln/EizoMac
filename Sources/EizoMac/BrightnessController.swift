@@ -34,9 +34,49 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
         set { defaults.set(newValue, forKey: "autoMode"); restartAutoTimer(); onChange?() }
     }
     /// User correction on top of the automatic value (set via keys/slider while in auto mode).
+    /// With separate day/night brightness there is one per period.
     private(set) var autoOffset: Int {
-        get { defaults.integer(forKey: "autoOffset") }
-        set { defaults.set(max(-100, min(100, newValue)), forKey: "autoOffset") }
+        get { defaults.object(forKey: offsetKey) as? Int ?? defaults.integer(forKey: "autoOffset") }
+        set { defaults.set(max(-100, min(100, newValue)), forKey: offsetKey) }
+    }
+    private var offsetKey: String { splitDayNight ? "autoOffset.\(isNight ? "night" : "day")" : "autoOffset" }
+
+    // MARK: Day / night
+
+    /// Tells whether it is "night" right now (Night Shift on). Set by the app delegate.
+    var nightProvider: () -> Bool = { false }
+    private(set) var isNight = false
+
+    /// Optional: remember one brightness (manual) or correction (auto) for day and one for Night Shift.
+    var splitDayNight: Bool {
+        get { defaults.bool(forKey: "splitDayNight") }
+        set {
+            let offset = autoOffset
+            if newValue {
+                // Start both periods from what is set now, so switching the option on changes nothing.
+                for p in ["day", "night"] {
+                    defaults.set(brightness, forKey: "manualBrightness.\(p)")
+                    defaults.set(offset, forKey: "autoOffset.\(p)")
+                }
+            }
+            defaults.set(newValue, forKey: "splitDayNight")
+            autoOffset = offset
+            onChange?()
+        }
+    }
+
+    /// Call when Night Shift may have changed: switches to the other period's brightness.
+    func updatePeriod() {
+        let night = nightProvider()
+        guard night != isNight else { return }
+        isNight = night
+        guard splitDayNight else { return }
+        if autoMode {
+            tickAuto(immediate: false)   // glides to the other period's correction
+        } else if let v = defaults.object(forKey: "manualBrightness.\(night ? "night" : "day")") as? Int {
+            apply(v)
+        }
+        onChange?()
     }
     var minBrightness: Int {
         get { defaults.object(forKey: "minBrightness") as? Int ?? 5 }
@@ -62,6 +102,7 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
     }
 
     func start() {
+        isNight = nightProvider()
         eizoWatcher.onChange = { [weak self] in
             guard let self else { return }
             self.apply(self.brightness)
@@ -108,6 +149,7 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
     func set(_ value: Int) {
         let v = max(0, min(100, value))
         if autoMode, let base = lastAutoBase ?? autoBaseValue() { autoOffset = v - base }
+        if splitDayNight && !autoMode { defaults.set(v, forKey: "manualBrightness.\(isNight ? "night" : "day")") }
         apply(v)
         onChange?()
     }

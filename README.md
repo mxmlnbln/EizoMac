@@ -7,6 +7,7 @@ A macOS menu bar app for EIZO FlexScan monitors (tested with two EV2495s on an A
 - **Brightness keys** control all monitors at once, kept in sync
 - **Auto brightness** from the monitors' own ambient light sensors (falls back to the Mac's sensor, or to the sun position)
 - **Settings sync**: color mode, contrast, gamma, color temperature, … are mirrored between monitors (pick which in the menu)
+- **Day / night brightness** (optional): separate brightness, or auto correction, while Night Shift is on
 - **Night Shift** toggle, warmth, pause for an hour or per app, dark mode follows Night Shift (replaces [Shifty](https://shifty.natethompson.io))
 
 ## How it works

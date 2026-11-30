@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let autoItem = NSMenuItem(title: "Automatisch anpassen", action: #selector(toggleAuto), keyEquivalent: "")
     private let sourceItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let offsetItem = NSMenuItem(title: "Manuelle Korrektur zurücksetzen", action: #selector(resetOffset), keyEquivalent: "")
+    private let splitItem = NSMenuItem(title: "Getrennte Helligkeit für Tag und Nacht", action: #selector(toggleSplit), keyEquivalent: "")
+    private let periodItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let displaysItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let hintItem = NSMenuItem(title: "    Weiterer EIZO? USB-Kabel (USB-B) zum Mac anschließen", action: nil, keyEquivalent: "")
     private let accessItem = NSMenuItem(title: "⚠︎ Bedienungshilfen-Zugriff erteilen…", action: #selector(grantAccess), keyEquivalent: "")
@@ -49,9 +51,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         applyClickMode()
 
-        nightShift?.onChange = { [weak self] in self?.refresh() }
+        nightShift?.onChange = { [weak self] in self?.controller.updatePeriod(); self?.refresh() }
         nightShift?.start()
 
+        controller.nightProvider = { [weak self] in self?.nightShift?.isNightPeriod ?? false }
         controller.onChange = { [weak self] in self?.refresh() }
         controller.start()
         settingsSync.start()
@@ -88,6 +91,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(sourceItem)
         offsetItem.target = self
         menu.addItem(offsetItem)
+        if nightShift != nil {
+            splitItem.target = self
+            splitItem.toolTip = "Merkt sich eine Helligkeit (bzw. Korrektur in der Automatik) für den Tag und eine für Night Shift"
+            menu.addItem(splitItem)
+            periodItem.isEnabled = false
+            menu.addItem(periodItem)
+        }
 
         let rangeMenu = NSMenu()
         let minMenu = NSMenu(), maxMenu = NSMenu()
@@ -289,6 +299,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         sourceItem.isHidden = !controller.autoMode
         offsetItem.isHidden = !controller.autoMode
+        splitItem.state = controller.splitDayNight ? .on : .off
+        periodItem.title = controller.isNight ? "    Gerade aktiv: Nacht (Night Shift)" : "    Gerade aktiv: Tag"
+        periodItem.isHidden = !controller.splitDayNight
         let n = controller.displays.count
         displaysItem.title = n == 0 ? "Keine steuerbaren Monitore gefunden" : "\(n) Monitor\(n == 1 ? "" : "e") synchronisiert"
         displaysItem.toolTip = controller.displays.map(\.name).joined(separator: "\n")
@@ -362,6 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func toggleAuto() { controller.autoMode.toggle() }
     @objc private func resetOffset() { controller.resetAutoOffset() }
+    @objc private func toggleSplit() { controller.splitDayNight.toggle() }
     @objc private func setMin(_ sender: NSMenuItem) { controller.minBrightness = sender.tag; refresh() }
     @objc private func setMax(_ sender: NSMenuItem) { controller.maxBrightness = sender.tag; refresh() }
     @objc private func rescan() { controller.rediscover() }
