@@ -24,6 +24,10 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
     private var locationRequested = false
     /// After wake: jump straight to the new value instead of gliding (until this date).
     private var snapUntil: Date?
+    /// Smooth fade for automatic changes: output value (fractional %) moving towards `fadeTarget`.
+    private var output: Double?
+    private var fadeTarget: Double = 0
+    private var fadeTimer: Timer?
 
     /// Called on the main thread whenever brightness/state changes (for menu + HUD).
     var onChange: (() -> Void)?
@@ -139,9 +143,43 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
     // MARK: Brightness
 
     private func apply(_ value: Int) {
+        stopFade()
         let v = max(0, min(100, value))
         brightness = v
+        output = Double(v)
         for d in displays { d.setBrightness(v) }
+    }
+
+    /// Fades to `target` in the monitors' finest steps (½ %) at ~30 fps, easing out, so automatic
+    /// changes look like one continuous movement instead of visible jumps.
+    private func fade(to target: Int) {
+        fadeTarget = Double(max(0, min(100, target)))
+        if output == nil { output = Double(brightness) }
+        guard fadeTimer == nil, output != fadeTarget else { return }
+        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.fadeStep() }
+        RunLoop.main.add(t, forMode: .common)   // keep fading while the menu is open
+        fadeTimer = t
+    }
+
+    private func fadeStep() {
+        guard var v = output else { stopFade(); return }
+        let diff = fadeTarget - v
+        // ~1.5 s time constant, but at least 3 %/s so small corrections don't crawl.
+        let step = max(abs(diff) / 45, 0.1)
+        v = abs(diff) <= step ? fadeTarget : v + (diff > 0 ? step : -step)
+        output = v
+        for d in displays { d.setBrightness(v) }
+        let rounded = Int(v.rounded())
+        if v == fadeTarget { stopFade() }
+        if rounded != brightness || fadeTimer == nil {
+            brightness = rounded
+            onChange?()
+        }
+    }
+
+    private func stopFade() {
+        fadeTimer?.invalidate()
+        fadeTimer = nil
     }
 
     /// Brightness keys: 16 steps like macOS. `fine` (⌥⇧) uses 1/4 steps.
@@ -226,12 +264,12 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
         let snap = immediate || snapUntil.map { Date() < $0 } == true
         snapUntil = nil
         let target = max(0, min(100, base + autoOffset))
-        let diff = target - brightness
-        guard diff != 0 else { onChange?(); return }
-        // Glide slowly towards the target so changes are not noticeable.
-        let stepSize = snap ? abs(diff) : max(1, abs(diff) / 4)
-        apply(brightness + (diff > 0 ? stepSize : -stepSize))
-        onChange?()
+        if snap {
+            if target != brightness || fadeTimer != nil { apply(target) }
+            onChange?()
+        } else {
+            fade(to: target)
+        }
     }
 
     func resetAutoOffset() {

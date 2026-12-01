@@ -4,8 +4,12 @@ import IOKit.hid
 /// Anything whose brightness we can set (EIZO via USB, other monitors via DDC/CI).
 protocol BrightnessTarget: AnyObject {
     var name: String { get }
-    /// 0…100 %. Must be cheap to call often; implementations coalesce.
-    func setBrightness(_ percent: Int)
+    /// 0…100 %, fractions allowed for smooth fades. Must be cheap to call often; implementations coalesce.
+    func setBrightness(_ percent: Double)
+}
+
+extension BrightnessTarget {
+    func setBrightness(_ percent: Int) { setBrightness(Double(percent)) }
 }
 
 /// Coalesces rapid brightness changes on a serial queue: only the newest value is sent.
@@ -66,11 +70,12 @@ final class EizoUSBDisplay: BrightnessTarget {
     var name: String { "\(model) (\(serial))" }
     /// All HID traffic for this monitor runs here, so request/verify pairs never interleave.
     private let io: DispatchQueue
-    private lazy var writer = CoalescingWriter(queue: io) { [weak self] percent in
+    /// Takes raw values (0…200, i.e. half-percent steps) so fades are as fine as the monitor allows.
+    private lazy var writer = CoalescingWriter(queue: io) { [weak self] raw in
         guard let self else { return }
-        let raw = Int((Double(percent) * Double(Self.maxRawBrightness) / 100).rounded())
         if !self.set(.brightness, raw) { NSLog("EizoMac: Helligkeit für \(self.name) konnte nicht gesetzt werden") }
     }
+    private var lastRaw: Int?
 
     init?(device: IOHIDDevice) {
         self.device = device
@@ -83,7 +88,12 @@ final class EizoUSBDisplay: BrightnessTarget {
 
     // MARK: Public API
 
-    func setBrightness(_ percent: Int) { writer.submit(max(0, min(100, percent))) }
+    func setBrightness(_ percent: Double) {
+        let raw = Int((max(0, min(100, percent)) * Double(Self.maxRawBrightness) / 100).rounded())
+        guard raw != lastRaw else { return }   // fades call this often; only send real changes
+        lastRaw = raw
+        writer.submit(raw)
+    }
 
     func readBrightness() -> Int? {
         io.sync { get(.brightness) }.map { Int((Double($0) * 100 / Double(Self.maxRawBrightness)).rounded()) }

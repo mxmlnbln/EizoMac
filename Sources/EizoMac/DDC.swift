@@ -130,4 +130,6 @@ enum DDC {
     }
 }
 
-extension DDCDisplay: BrightnessTarget {}
+extension DDCDisplay: BrightnessTarget {
+    func setBrightness(_ percent: Double) { setBrightness(Int(percent.rounded())) }
+}
