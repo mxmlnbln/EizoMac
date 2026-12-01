@@ -3,7 +3,10 @@ import CoreLocation
 
 /// Holds the shared brightness for all monitors and drives manual + automatic mode.
 final class BrightnessController: NSObject, CLLocationManagerDelegate {
-    enum AutoSource: Equatable { case macSensor(lux: Double), monitorSensor(lux: Double), sun(elevation: Double), none }
+    enum AutoSource: Equatable {
+        case macSensor(lux: Double), monitorSensor(lux: Double), sun(elevation: Double), none
+        var isSun: Bool { if case .sun = self { return true } else { return false } }
+    }
 
     private let defaults = UserDefaults.standard
     private let eizoWatcher = EizoUSBWatcher()
@@ -19,6 +22,8 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
     /// Last automatic value (without user offset); used when the user adjusts brightness in auto mode.
     private var lastAutoBase: Int?
     private var locationRequested = false
+    /// After wake: jump straight to the new value instead of gliding (until this date).
+    private var snapUntil: Date?
 
     /// Called on the main thread whenever brightness/state changes (for menu + HUD).
     var onChange: (() -> Void)?
@@ -106,6 +111,7 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
         eizoWatcher.onChange = { [weak self] in
             guard let self else { return }
             self.apply(self.brightness)
+            if self.autoMode { self.tickAuto(immediate: false) }   // monitor (re)connected: snaps if just woke
             self.onChange?()
         }
         eizoWatcher.start()
@@ -156,6 +162,16 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
 
     // MARK: Auto mode
 
+    /// Mac or screens woke up: the light has usually changed a lot since, and the screen was dark anyway,
+    /// so forget the old light reading and jump to the new value as soon as a sensor answers.
+    func didWake() {
+        smoothedLux = nil
+        lastAutoBase = nil
+        snapUntil = Date().addingTimeInterval(20)
+        guard autoMode else { apply(brightness); return }
+        tickAuto(immediate: false)
+    }
+
     private func restartAutoTimer() {
         autoTimer?.invalidate()
         autoTimer = nil
@@ -175,6 +191,9 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
             factor = max(0, min(1, log10(l + 1) / log10(601)))
             lastSource = macLux != nil ? .macSensor(lux: l) : .monitorSensor(lux: l)
         } else {
+            // Right after wake the monitors' USB may not be back yet: wait for their sensor instead of
+            // jumping to the sun estimate.
+            if let until = snapUntil, Date() < until, !lastSource.isSun { return nil }
             if !hasStoredLocation && !locationRequested {
                 locationRequested = true  // only ask for location if we really need the sun fallback
                 locationManager.requestWhenInUseAuthorization()
@@ -204,11 +223,13 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
 
     private func tickAuto(immediate: Bool) {
         guard autoMode, let base = autoBaseValue() else { return }
+        let snap = immediate || snapUntil.map { Date() < $0 } == true
+        snapUntil = nil
         let target = max(0, min(100, base + autoOffset))
         let diff = target - brightness
         guard diff != 0 else { onChange?(); return }
         // Glide slowly towards the target so changes are not noticeable.
-        let stepSize = immediate ? abs(diff) : max(1, abs(diff) / 4)
+        let stepSize = snap ? abs(diff) : max(1, abs(diff) / 4)
         apply(brightness + (diff > 0 ? stepSize : -stepSize))
         onChange?()
     }
