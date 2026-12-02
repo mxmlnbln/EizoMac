@@ -33,6 +33,10 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
     private var locationRequested = false
     /// After wake: jump straight to the new value instead of gliding (until this date).
     private var snapUntil: Date?
+    /// Screens are off: change nothing (the monitors can't be reached, and drifting would only have to be undone).
+    private var asleep = false
+    private var sensorSeen = false
+    private var fastFade = false
     /// Smooth fade for automatic changes: output value (fractional %) moving towards `fadeTarget`.
     private var output: Double?
     private var fadeTarget: Double = 0
@@ -186,13 +190,13 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
         guard var v = output else { stopFade(); return }
         let diff = fadeTarget - v
         // ~1.5 s time constant, but at least 3 %/s so small corrections don't crawl.
-        let step = max(abs(diff) / 45, 0.1)
+        let step = fastFade ? max(abs(diff) / 5, 0.5) : max(abs(diff) / 45, 0.1)
         v = abs(diff) <= step ? fadeTarget : v + (diff > 0 ? step : -step)
         output = v
         for d in displays { d.setBrightness(v) }
         let rounded = Int(v.rounded())
         let done = v == fadeTarget
-        if done { stopFade(); log.notice("Überblenden beendet bei \(rounded)%") }
+        if done { stopFade(); fastFade = false; log.notice("Überblenden beendet bei \(rounded)%") }
         if rounded != brightness {
             brightness = rounded
             onValue?()
@@ -201,6 +205,7 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
     }
 
     private func stopFade() {
+        fastFade = false
         fadeTimer?.invalidate()
         fadeTimer = nil
     }
@@ -225,7 +230,14 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
 
     /// Mac or screens woke up: the light has usually changed a lot since, and the screen was dark anyway,
     /// so forget the old light reading and jump to the new value as soon as a sensor answers.
+    func didSleep() {
+        asleep = true
+        stopFade()
+        log.notice("Bildschirme aus: Automatik pausiert bei \(self.brightness)%")
+    }
+
     func didWake() {
+        asleep = false
         log.notice("Aufgewacht: Helligkeit \(self.brightness)%, Automatik \(self.autoMode ? "an" : "aus", privacy: .public)")
         smoothedLux = nil
         lastAutoBase = nil
@@ -252,10 +264,11 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
             // Logarithmic perception: ~0 lux → min, ≥ 600 lux (bright room, EIZO's own "bright point") → max.
             factor = max(0, min(1, log10(l + 1) / log10(601)))
             lastSource = macLux != nil ? .macSensor(lux: l) : .monitorSensor(lux: l)
+            sensorSeen = true
         } else {
             // Right after wake the monitors' USB may not be back yet: wait for their sensor instead of
             // jumping to the sun estimate.
-            if let until = snapUntil, Date() < until, !lastSource.isSun { return nil }
+            if let until = snapUntil, Date() < until, sensorSeen { return nil }
             if !hasStoredLocation && !locationRequested {
                 locationRequested = true  // only ask for location if we really need the sun fallback
                 locationManager.requestWhenInUseAuthorization()
@@ -284,11 +297,15 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
     }
 
     private func tickAuto(immediate: Bool) {
-        guard autoMode, let base = autoBaseValue() else { return }
+        guard autoMode, !asleep, let base = autoBaseValue() else { return }
         let snap = immediate || snapUntil.map { Date() < $0 } == true
         snapUntil = nil
         let target = max(0, min(100, base + autoOffset))
-        if snap {
+        if snap && !immediate {
+            // Right after wake: one quick fade (~0.4 s) to the right level instead of several slow steps.
+            fastFade = true
+            fade(to: target)
+        } else if snap {
             if target != brightness || fadeTimer != nil { apply(target, cause: "\(lastSource.description), Korrektur \(autoOffset), sofort") }
             onChange?()
         } else if abs(target - brightness) > 1 || fadeTimer != nil {   // ignore ±1 % sensor jitter

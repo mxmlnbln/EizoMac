@@ -417,8 +417,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func observeSystem() {
         let ws = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
-            ws.addObserver(forName: name, object: nil, queue: .main) { note in
+            ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 log.notice("\(note.name.rawValue, privacy: .public)")
+                if note.name == NSWorkspace.screensDidSleepNotification || note.name == NSWorkspace.willSleepNotification {
+                    self?.controller.didSleep()
+                }
             }
         }
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
