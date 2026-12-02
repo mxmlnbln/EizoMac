@@ -56,6 +56,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         controller.nightProvider = { [weak self] in self?.nightShift?.isNightPeriod ?? false }
         controller.onChange = { [weak self] in self?.refresh() }
+        controller.onValue = { [weak self] in
+            guard let self else { return }
+            self.slider.integerValue = self.controller.brightness
+            self.valueLabel.stringValue = "\(self.controller.brightness) %"
+        }
         controller.start()
         settingsSync.start()
         setupKeyTap()
@@ -167,6 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         // Status bar menus don't activate us, so this is the app the user is working in.
         menuFrontApp = NSWorkspace.shared.frontmostApplication
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         refresh()
         rebuildSyncMenu()
     }
@@ -307,7 +313,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         displaysItem.toolTip = controller.displays.map(\.name).joined(separator: "\n")
         hintItem.isHidden = !(controller.eizoCount > 0 && NSScreen.screens.count > n) // a screen without control
         accessItem.isHidden = MediaKeyTap.isTrusted && keyTap.isRunning
-        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         if let menu = rangeMenuItems() {
             menu.min.forEach { $0.state = $0.tag == controller.minBrightness ? .on : .off }
             menu.max.forEach { $0.state = $0.tag == controller.maxBrightness ? .on : .off }
@@ -386,6 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggleLogin() {
+        defer { loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off }
         do {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
             else { try SMAppService.mainApp.register() }
@@ -410,8 +416,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func observeSystem() {
         let ws = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            ws.addObserver(forName: name, object: nil, queue: .main) { note in
+                log.notice("\(note.name.rawValue, privacy: .public)")
+            }
+        }
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
             ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                log.notice("\(name.rawValue, privacy: .public)")
                 self?.controller.didWake()   // snap to the current light as soon as a sensor answers
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self?.controller.rediscover() }
             }

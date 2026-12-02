@@ -102,7 +102,7 @@ final class SettingsSync {
                 }
                 lastKnown[usage] = value
                 failed[usage] = ok ? nil : value
-                if !ok { NSLog("EizoMac: \(setting.title) konnte nicht übernommen werden (im aktuellen Farbmodus gesperrt?)") }
+                if !ok { log.notice("\(setting.title, privacy: .public) konnte nicht übernommen werden (im aktuellen Farbmodus gesperrt?)") }
 
                 // A new color mode brings its own contrast/gamma/…: read those again next round.
                 if usage == Self.profileUsage { return }

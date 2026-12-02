@@ -1,10 +1,19 @@
 import Foundation
 import CoreLocation
+import os
 
 /// Holds the shared brightness for all monitors and drives manual + automatic mode.
 final class BrightnessController: NSObject, CLLocationManagerDelegate {
     enum AutoSource: Equatable {
         case macSensor(lux: Double), monitorSensor(lux: Double), sun(elevation: Double), none
+        var description: String {
+            switch self {
+            case .macSensor(let l): return String(format: "Mac-Sensor %.0f lx", l)
+            case .monitorSensor(let l): return String(format: "Monitor-Sensor %.0f lx", l)
+            case .sun(let e): return String(format: "Sonne %.0f°", e)
+            case .none: return "keine Quelle"
+            }
+        }
         var isSun: Bool { if case .sun = self { return true } else { return false } }
     }
 
@@ -31,6 +40,8 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
 
     /// Called on the main thread whenever brightness/state changes (for menu + HUD).
     var onChange: (() -> Void)?
+    /// Lightweight: only the brightness value changed (every step of a fade).
+    var onValue: (() -> Void)?
 
     // MARK: Persistent settings
 
@@ -80,10 +91,11 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
         guard night != isNight else { return }
         isNight = night
         guard splitDayNight else { return }
+        log.notice("Wechsel zu \(night ? "Nacht" : "Tag", privacy: .public)")
         if autoMode {
             tickAuto(immediate: false)   // glides to the other period's correction
         } else if let v = defaults.object(forKey: "manualBrightness.\(night ? "night" : "day")") as? Int {
-            apply(v)
+            apply(v, cause: "Tag/Nacht-Wechsel")
         }
         onChange?()
     }
@@ -121,7 +133,11 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
         eizoWatcher.start()
         rediscover()
         restartAutoTimer()
-        if autoMode { tickAuto(immediate: true) } else { apply(brightness) }
+        if autoMode {
+            // The monitors' USB connections come up a moment later; don't dim to the sun estimate meanwhile.
+            snapUntil = Date().addingTimeInterval(10)
+            tickAuto(immediate: true)
+        } else { apply(brightness) }
     }
 
     /// Re-scans DDC/CI monitors (EIZOs over USB are tracked automatically via hot-plug).
@@ -142,9 +158,10 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
 
     // MARK: Brightness
 
-    private func apply(_ value: Int) {
+    private func apply(_ value: Int, cause: String = "") {
         stopFade()
         let v = max(0, min(100, value))
+        if !cause.isEmpty && v != brightness { log.notice("Helligkeit \(self.brightness)% → \(v)% (\(cause, privacy: .public))") }
         brightness = v
         output = Double(v)
         for d in displays { d.setBrightness(v) }
@@ -153,6 +170,10 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
     /// Fades to `target` in the monitors' finest steps (½ %) at ~30 fps, easing out, so automatic
     /// changes look like one continuous movement instead of visible jumps.
     private func fade(to target: Int) {
+        if fadeTimer == nil, Int(fadeTarget.rounded()) != target || output == nil {
+            let from = Int((output ?? Double(brightness)).rounded())
+            if from != target { log.notice("Überblenden \(from)% → \(target)% (\(self.lastSource.description, privacy: .public), Korrektur \(self.autoOffset))") }
+        }
         fadeTarget = Double(max(0, min(100, target)))
         if output == nil { output = Double(brightness) }
         guard fadeTimer == nil, output != fadeTarget else { return }
@@ -170,11 +191,13 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
         output = v
         for d in displays { d.setBrightness(v) }
         let rounded = Int(v.rounded())
-        if v == fadeTarget { stopFade() }
-        if rounded != brightness || fadeTimer == nil {
+        let done = v == fadeTarget
+        if done { stopFade(); log.notice("Überblenden beendet bei \(rounded)%") }
+        if rounded != brightness {
             brightness = rounded
-            onChange?()
+            onValue?()
         }
+        if done { onChange?() }
     }
 
     private func stopFade() {
@@ -194,7 +217,7 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
         let v = max(0, min(100, value))
         if autoMode, let base = lastAutoBase ?? autoBaseValue() { autoOffset = v - base }
         if splitDayNight && !autoMode { defaults.set(v, forKey: "manualBrightness.\(isNight ? "night" : "day")") }
-        apply(v)
+        apply(v, cause: autoMode ? "Taste/Regler, Automatik-Korrektur \(autoOffset)" : "Taste/Regler")
         onChange?()
     }
 
@@ -203,6 +226,7 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
     /// Mac or screens woke up: the light has usually changed a lot since, and the screen was dark anyway,
     /// so forget the old light reading and jump to the new value as soon as a sensor answers.
     func didWake() {
+        log.notice("Aufgewacht: Helligkeit \(self.brightness)%, Automatik \(self.autoMode ? "an" : "aus", privacy: .public)")
         smoothedLux = nil
         lastAutoBase = nil
         snapUntil = Date().addingTimeInterval(20)
@@ -265,10 +289,12 @@ final class BrightnessController: NSObject, CLLocationManagerDelegate {
         snapUntil = nil
         let target = max(0, min(100, base + autoOffset))
         if snap {
-            if target != brightness || fadeTimer != nil { apply(target) }
+            if target != brightness || fadeTimer != nil { apply(target, cause: "\(lastSource.description), Korrektur \(autoOffset), sofort") }
             onChange?()
-        } else {
+        } else if abs(target - brightness) > 1 || fadeTimer != nil {   // ignore ±1 % sensor jitter
             fade(to: target)
+        } else {
+            onChange?()
         }
     }
 

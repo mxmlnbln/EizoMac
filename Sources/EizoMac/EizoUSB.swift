@@ -1,5 +1,6 @@
 import Foundation
 import IOKit.hid
+import os
 
 /// Anything whose brightness we can set (EIZO via USB, other monitors via DDC/CI).
 protocol BrightnessTarget: AnyObject {
@@ -73,7 +74,7 @@ final class EizoUSBDisplay: BrightnessTarget {
     /// Takes raw values (0…200, i.e. half-percent steps) so fades are as fine as the monitor allows.
     private lazy var writer = CoalescingWriter(queue: io) { [weak self] raw in
         guard let self else { return }
-        if !self.set(.brightness, raw) { NSLog("EizoMac: Helligkeit für \(self.name) konnte nicht gesetzt werden") }
+        if !self.set(.brightness, raw) { log.error("Helligkeit für \(self.name, privacy: .public) konnte nicht gesetzt werden") }
     }
     private var lastRaw: Int?
 
@@ -110,7 +111,7 @@ final class EizoUSBDisplay: BrightnessTarget {
         io.async { [self] in
             guard let eco = get(.autoEcoView), eco != 0 else { return }
             UserDefaults.standard.set(eco, forKey: "autoEcoViewOriginal.\(serial)")
-            if set(.autoEcoView, 0) { NSLog("EizoMac: Auto EcoView an \(name) ausgeschaltet") }
+            if set(.autoEcoView, 0) { log.notice("Auto EcoView an \(self.name, privacy: .public) ausgeschaltet") }
         }
     }
 
@@ -209,10 +210,10 @@ final class EizoUSBWatcher {
             let me = Unmanaged<EizoUSBWatcher>.fromOpaque(ctx!).takeUnretainedValue()
             guard !me.displays.contains(where: { $0.device == device }) else { return }
             guard let d = EizoUSBDisplay(device: device) else {
-                NSLog("EizoMac: EIZO-USB-Gerät gefunden, aber nicht ansprechbar")
+                log.error("EIZO-USB-Gerät gefunden, aber nicht ansprechbar")
                 return
             }
-            NSLog("EizoMac: \(d.name) über USB verbunden")
+            log.notice("\(d.name, privacy: .public) über USB verbunden")
             d.takeControl()
             me.displays.append(d)
             me.onChange?()
@@ -220,6 +221,7 @@ final class EizoUSBWatcher {
         IOHIDManagerRegisterDeviceRemovalCallback(manager, { ctx, _, _, device in
             let me = Unmanaged<EizoUSBWatcher>.fromOpaque(ctx!).takeUnretainedValue()
             me.displays.removeAll { $0.device == device }
+            log.notice("EIZO-USB-Gerät getrennt, \(me.displays.count) verbleiben")
             me.onChange?()
         }, ctx)
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
