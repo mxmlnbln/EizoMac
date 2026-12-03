@@ -16,12 +16,17 @@ The EV2495 doesn't support DDC/CI, so EizoMac talks to the monitors over **USB H
 
 While EizoMac is running, the monitors' own *Auto EcoView* is turned off. It is restored when you quit the app. Other monitors that support DDC/CI are controlled over DDC.
 
+## Install
+
+Download the latest `EizoMac-<version>.dmg` from [Releases](../../releases), drag the app to Applications and launch it. The build is ad-hoc signed (not notarized): on first launch right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine /Applications/EizoMac.app`. Accessibility access has to be granted again after each update.
+
 ## Build
 
 Requires macOS 14+ and Xcode.
 
 ```sh
 ./build.sh --install   # builds, signs, copies to /Applications and launches
+Scripts/release.sh     # builds an ad-hoc signed DMG (--publish: tag + GitHub release)
 ```
 
 On first launch, grant **Accessibility** access so the app can catch the brightness keys. For diagnostics, run `EizoMac --probe`.
